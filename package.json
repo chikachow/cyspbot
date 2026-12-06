@@ -33,7 +33,7 @@
     "@tsconfig/strictest": "2.0.9",
     "@types/node": "24.19.4",
     "@vitest/coverage-v8": "5.1.2",
-    "knip": "6.49.0",
+    "knip": "6.51.0",
     "oxfmt": "0.80.0",
     "oxlint": "1.95.0",
     "oxlint-tsgolint": "7.0.2009",
