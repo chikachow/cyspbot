@@ -16,7 +16,7 @@ The source-owned Worker configurations define their entrypoints, compatibility d
 
 [`chikachow/cyspbot-deploy`](https://github.com/chikachow/cyspbot-deploy) pins this repository as a submodule and owns production Worker code, bindings, variables, validation, deployment workflows, and smoke probes. [`chikachow/infrastructure`](https://github.com/chikachow/infrastructure) manages the queues, retention, queue consumer, Custom Domain, and routes with Terraform. The webhook Route selects the receiver, and the retained Token Endpoint Route selects the cyspbot Worker. A cyspbot source update must pass its own checks and strict Wrangler dry runs in the deployment repository before deployment.
 
-The source workflow `.github/workflows/run-cyspbot-deploy-update.yml` is responsible for dispatching the deployment repository's source-update workflow after successful `main` CI. It obtains a short-lived GitHub token through `cyspbot-app-token-action`.
+The source workflow `.github/workflows/run-cyspbot-deploy-update.yml` dispatches the deployment updater with the exact commit SHA from successful `main` push CI. It obtains a short-lived GitHub token through `cyspbot-app-token-action`. Manual dispatch takes the full tested `source_sha` to replay.
 
 The production deployment configuration retains the root Worker's broker HTTP
 Service Binding, the receiver's queue producer binding, and the processor's
