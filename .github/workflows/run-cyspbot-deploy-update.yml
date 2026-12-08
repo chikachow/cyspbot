@@ -9,6 +9,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full source commit SHA whose main-push CI passed
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -21,13 +26,26 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: chikachow/cyspbot-app-token-action@bf8d299cd20f755c47feb733e3c0f56331a4b49e # v0.0.12
+      - name: Select tested source revision
+        id: source
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.source_sha }}
+        run: |
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Select an explicit full source commit SHA whose main-push CI passed." >&2
+            exit 1
+          fi
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+      - uses: chikachow/cyspbot-app-token-action@64318646a342423c08fa5d48e87203238aa9b1c8 # v0.0.13
         id: cyspbot
         with:
           resource: https://api.github.com/repos/chikachow/cyspbot-deploy
           scope: actions:write
 
       - name: Run cyspbot-deploy update workflow
-        run: gh workflow run update-cyspbot.yml --repo chikachow/cyspbot-deploy --ref main
+        run: gh workflow run update-cyspbot.yml --repo chikachow/cyspbot-deploy --ref main --raw-field "source_sha=$SOURCE_SHA"
         env:
           GH_TOKEN: ${{ steps.cyspbot.outputs.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
