@@ -20,14 +20,16 @@ describe("built Workers", () => {
         config: {
           name: "github-app-token-broker-local",
           main: "test/integration/token-broker.ts",
-          compatibility_date: "2026-07-24",
+          compatibility_date: "2026-12-01",
+          compatibility_flags: ["no_nodejs_compat", "no_nodejs_compat_v2"],
         },
       },
       {
         config: {
           name: "workload-identity-issuer-local",
           main: "workers/cyspbot-github-webhook-processor/test/integration/workload-identity-issuer.mjs",
-          compatibility_date: "2026-07-24",
+          compatibility_date: "2026-12-01",
+          compatibility_flags: ["no_nodejs_compat", "no_nodejs_compat_v2"],
         },
       },
     ],
