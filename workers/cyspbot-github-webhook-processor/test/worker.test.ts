@@ -17,46 +17,33 @@ const job: GitHubIssueCommentStatusReactionJob = {
 };
 
 describe("cyspbot-github-webhook-processor", () => {
-  it("requests comment-write permissions and adds an eyes reaction", async () => {
-    const brokerRequests: RequestInit[] = [];
-    const githubRequests: RequestInit[] = [];
-    const env = createTokenExchangeEnvironment({
-      onBrokerRequest(_input, init) {
-        brokerRequests.push(init ?? {});
-      },
-    });
-    const worker = createGitHubWebhookProcessorWorker({
-      fetch(_input, init) {
-        githubRequests.push(init ?? {});
-        return Promise.resolve(new Response(null, { status: 201 }));
-      },
-    });
-    const message = createMessage(job);
+  it("uses the same encoded repository for the requested permissions and eyes reaction", async () => {
+    const broker = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => void>();
+    const env = createTokenExchangeEnvironment({ onBrokerRequest: broker });
+    const fetch = vi.fn<GitHubReactionDependencies["fetch"]>(
+      async () => new Response(null, { status: 201 }),
+    );
+    const message = createMessage({ ...job, repository: { owner: "café", name: "%2e" } });
 
-    await invokeQueue(worker, [message], env);
+    await invokeQueue(createGitHubWebhookProcessorWorker({ fetch }), [message], env);
 
     expect(message.ack).toHaveBeenCalledOnce();
     expect(message.retry).not.toHaveBeenCalled();
-    expect(brokerRequests).toHaveLength(1);
-    expect(githubRequests).toHaveLength(1);
-    expect(githubRequests[0]?.method).toBe("POST");
-    expect(new Headers(githubRequests[0]?.headers).get("authorization")).toBe(
-      "Bearer ghs_test_token",
-    );
-    expect(new Headers(githubRequests[0]?.headers).get("user-agent")).toBe(
-      "cyspbot-github-webhook-processor",
-    );
-    expect(githubRequests[0]?.body).toBe(JSON.stringify({ content: "eyes" }));
+    expect(broker).toHaveBeenCalledOnce();
+    const [input, init] = broker.mock.calls[0]!;
+    const form = new URLSearchParams(await new Request(input, init).text());
+    expect(form.get("resource")).toBe("https://api.github.com/repos/caf%C3%A9/%252e");
+    expect(form.get("scope")).toBe("issues:write pull_requests:write");
 
-    const requestBody = brokerRequests[0]?.body;
-    if (!(requestBody instanceof URLSearchParams)) {
-      throw new TypeError("expected a URLSearchParams token-exchange body");
-    }
-
-    expect(Object.fromEntries(requestBody)).toMatchObject({
-      resource: "https://api.github.com/repos/chikachow/cyspbot",
-      scope: "issues:write pull_requests:write",
-    });
+    expect(fetch).toHaveBeenCalledOnce();
+    const reaction = new Request(...fetch.mock.calls[0]!);
+    expect(reaction.url).toBe(
+      "https://api.github.com/repos/caf%C3%A9/%252e/issues/comments/42/reactions",
+    );
+    expect(reaction.method).toBe("POST");
+    expect(reaction.headers.get("authorization")).toBe("Bearer ghs_test_token");
+    expect(reaction.headers.get("user-agent")).toBe("cyspbot-github-webhook-processor");
+    await expect(reaction.json()).resolves.toEqual({ content: "eyes" });
   });
 
   it("preserves the validated repository and comment while Workload Identity Token issuance is pending", async () => {
@@ -87,6 +74,7 @@ describe("cyspbot-github-webhook-processor", () => {
     incoming.repository.name = "changed-repository";
     expect(message.ack).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+    expect(brokerRequest).not.toHaveBeenCalled();
     issued.resolve({ token: "eyJ.test.workload.identity" });
     await processing;
     const requestBody = brokerRequest.mock.calls[0]?.[1]?.body;
@@ -102,10 +90,12 @@ describe("cyspbot-github-webhook-processor", () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 
-  it.each([200, 201])(
-    "acknowledges GitHub %s even when body cancellation rejects",
-    async (status) => {
-      const cancel = vi.fn(() => Promise.reject(new Error("transport cancellation failed")));
+  describe.each([200, 201])("GitHub %i", (status) => {
+    it.each([
+      ["rejects", () => Promise.reject(new Error("transport cancellation failed"))],
+      ["stalls", () => new Promise<void>(() => undefined)],
+    ] as const)("acknowledges even when body cancellation %s", async (_name, cancelBody) => {
+      const cancel = vi.fn(cancelBody);
       const worker = createGitHubWebhookProcessorWorker({
         fetch: async () => new Response(new ReadableStream({ cancel }), { status }),
       });
@@ -116,8 +106,8 @@ describe("cyspbot-github-webhook-processor", () => {
       expect(cancel).toHaveBeenCalledOnce();
       expect(message.ack).toHaveBeenCalledOnce();
       expect(message.retry).not.toHaveBeenCalled();
-    },
-  );
+    });
+  });
 
   it.each([301, 302, 307, 308])("repeats the reaction POST after GitHub %s", async (status) => {
     const cancel = vi.fn(() => new Promise<void>(() => undefined));
@@ -160,7 +150,8 @@ describe("cyspbot-github-webhook-processor", () => {
     it.each([
       [301, "https://elsewhere.example/reactions"],
       [302, "http://api.github.com/reactions"],
-      [307, "https://user:password@api.github.com/reactions"],
+      [307, "https://user@api.github.com/reactions"],
+      [307, "https://:password@api.github.com/reactions"],
       [308, "https://api.github.com:444/reactions"],
       [302, undefined],
       [303, "https://api.github.com/reactions"],
@@ -278,30 +269,16 @@ describe("cyspbot-github-webhook-processor", () => {
     }
   });
 
-  it.each([200, 201])(
-    "acknowledges GitHub %s without waiting for body cancellation",
-    async (status) => {
-      const cancel = vi.fn(() => new Promise<void>(() => undefined));
-      const worker = createGitHubWebhookProcessorWorker({
-        fetch: async () => new Response(new ReadableStream({ cancel }), { status }),
-      });
-      const message = createMessage(job);
-
-      await invokeQueue(worker, [message], createTokenExchangeEnvironment());
-
-      expect(cancel).toHaveBeenCalledOnce();
-      expect(message.ack).toHaveBeenCalledOnce();
-      expect(message.retry).not.toHaveBeenCalled();
-    },
-  );
-
   it.each([
     [503, { "retry-after": "120" }, 120],
     [403, {}, 60],
     [400, {}, 60],
     [422, { "retry-after": "600" }, 600],
+    // The one-second diagnostic budget elapses before the reset delay is calculated.
+    [429, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1893457800" }, 1799],
   ] as const)("bounds stalled GitHub %s diagnostics", async (status, headers, delaySeconds) => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date("2030-01-01T00:00:00.000Z"));
     const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const reading = Promise.withResolvers<void>();
     const cancel = vi.fn(() => new Promise<void>(() => undefined));
@@ -334,9 +311,12 @@ describe("cyspbot-github-webhook-processor", () => {
 
     try {
       await reading.promise;
-      await vi.advanceTimersByTimeAsync(999);
+      await vi.advanceTimersByTimeAsync(900);
+      bodyController?.enqueue(new TextEncoder().encode(" "));
+      await vi.advanceTimersByTimeAsync(99);
       expect(message.ack).not.toHaveBeenCalled();
       expect(message.retry).not.toHaveBeenCalled();
+      expect(cancel).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
 
       expect(cancel).toHaveBeenCalledOnce();
@@ -362,50 +342,43 @@ describe("cyspbot-github-webhook-processor", () => {
     }
   });
 
-  it.each([301, 400, 401, 403, 404, 408, 422, 429, 500, 503])(
-    "retries broker %s without calling GitHub",
-    async (brokerStatus) => {
-      const fetch = vi.fn<GitHubReactionDependencies["fetch"]>();
-      const message = createMessage(job);
-      await invokeQueue(
-        createGitHubWebhookProcessorWorker({ fetch }),
-        [message],
-        createTokenExchangeEnvironment({ brokerStatus }),
-      );
-      expect(message.ack).not.toHaveBeenCalled();
-      expect(message.retry).toHaveBeenCalledExactlyOnceWith();
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
-
   it.each([
-    ["HTML", 404, "<html>Not found</html>"],
-    ["malformed JSON", 404, "{"],
-    ["missing error code", 404, "{}"],
-    ["empty body", 404, ""],
-    ["oversized body", 404, "x".repeat(64 * 1024 + 1)],
-    ["invalid success", 200, "{}"],
-  ] as const)(
-    "retries a broker %s response without calling GitHub",
-    async (_name, brokerStatus, brokerBody) => {
-      const fetch = vi.fn<GitHubReactionDependencies["fetch"]>();
-      const message = createMessage(job);
-      await invokeQueue(
-        createGitHubWebhookProcessorWorker({ fetch }),
-        [message],
-        createTokenExchangeEnvironment({ brokerStatus, brokerBody }),
-      );
-      expect(message.ack).not.toHaveBeenCalled();
-      expect(message.retry).toHaveBeenCalledExactlyOnceWith();
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
+    ...[301, 400, 401, 403, 404, 408, 422, 429, 500, 503].map((status) => ({
+      brokerStatus: status,
+      name: "OAuth error",
+    })),
+    { name: "HTML", brokerStatus: 404, brokerBody: "<html>Not found</html>" },
+    { name: "malformed JSON", brokerStatus: 404, brokerBody: "{" },
+    { name: "missing error code", brokerStatus: 404, brokerBody: "{}" },
+    { name: "empty body", brokerStatus: 404, brokerBody: "" },
+    { name: "oversized body", brokerStatus: 404, brokerBody: "x".repeat(64 * 1024 + 1) },
+    { name: "invalid success", brokerStatus: 200, brokerBody: "{}" },
+  ])("retries broker $brokerStatus ($name) without calling GitHub", async (fixture) => {
+    const fetch = vi.fn<GitHubReactionDependencies["fetch"]>();
+    const message = createMessage(job);
+    await invokeQueue(
+      createGitHubWebhookProcessorWorker({ fetch }),
+      [message],
+      createTokenExchangeEnvironment(fixture),
+    );
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledExactlyOnceWith();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
-  it.each(["issuer", "broker", "github"])(
-    "retries %s transport failures without logging dependency exception names",
-    async (source) => {
+  const dependencyError = Object.assign(new Error("private failure details"), {
+    name: "private credential",
+  });
+  it.each([
+    ["issuer", dependencyError],
+    ["issuer", "private issuer failure"],
+    ["broker", dependencyError],
+    ["github", dependencyError],
+  ] as const)(
+    "retries %s failure %# without logging dependency details",
+    async (source, failure) => {
       const fail = async () => {
-        throw Object.assign(new Error("private failure details"), { name: "private credential" });
+        throw failure;
       };
       const env = { ...createTokenExchangeEnvironment() };
       if (source === "issuer") env.WORKLOAD_IDENTITY_ISSUER = { issueToken: fail };
@@ -413,46 +386,25 @@ describe("cyspbot-github-webhook-processor", () => {
       const fetch = vi.fn(
         source === "github" ? fail : async () => new Response(null, { status: 201 }),
       );
-      const message = createMessage(job);
+      const message = { ...createMessage(job), attempts: 4 };
       const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       try {
         await invokeQueue(createGitHubWebhookProcessorWorker({ fetch }), [message], env);
+        expect(consoleWarn).toHaveBeenCalledExactlyOnceWith("github_webhook_job_retrying", {
+          error: "unexpected_error",
+          attempts: 4,
+          deliveryId: "delivery-123",
+          queue: "cyspbot-github-webhook-jobs",
+          messageId: "message-123",
+        });
         expect(message.retry).toHaveBeenCalledExactlyOnceWith();
         expect(message.ack).not.toHaveBeenCalled();
-        expect(JSON.stringify(consoleWarn.mock.calls)).not.toContain("private");
-        if (source !== "github") expect(fetch).not.toHaveBeenCalled();
+        expect(fetch).toHaveBeenCalledTimes(source === "github" ? 1 : 0);
       } finally {
         consoleWarn.mockRestore();
       }
     },
   );
-
-  it("retries unexpected token-exchange failures", async () => {
-    const worker = createGitHubWebhookProcessorWorker({
-      fetch: async () => new Response(null, { status: 201 }),
-    });
-    const message = createMessage(job);
-
-    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      await invokeQueue(
-        worker,
-        [message],
-        createTokenExchangeEnvironment({
-          issuer: {
-            issueToken: async () => {
-              throw "issuer unavailable";
-            },
-          },
-        }),
-      );
-    } finally {
-      consoleWarn.mockRestore();
-    }
-
-    expect(message.retry).toHaveBeenCalledOnce();
-    expect(message.ack).not.toHaveBeenCalled();
-  });
 
   it.each([202, 204, 400, 401, 403, 404, 422])(
     "retries unsuccessful GitHub %s responses with backoff",
@@ -521,97 +473,55 @@ describe("cyspbot-github-webhook-processor", () => {
     expect(message.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
   });
 
-  it("retries a forbidden response when its body exceeds the limit", async () => {
-    const worker = createGitHubWebhookProcessorWorker({
-      fetch: async () =>
-        new Response("x".repeat(16 * 1024 + 1), {
-          headers: { "x-github-request-id": "OVERSIZED" },
-          status: 403,
-        }),
-    });
-    const message = createMessage(job);
-
-    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      await invokeQueue(worker, [message], createTokenExchangeEnvironment());
-
-      expect(consoleWarn).toHaveBeenCalledWith(
-        "github_webhook_job_retrying",
-        expect.objectContaining({
-          github: { bodyReadFailed: true, requestId: "OVERSIZED" },
-        }),
-      );
-    } finally {
-      consoleWarn.mockRestore();
-    }
-    expect(message.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
-    expect(message.ack).not.toHaveBeenCalled();
-  });
-
   it.each([
-    ["a non-object", "[]"],
-    ["an object without diagnostic fields", "{}"],
-  ])("keeps header diagnostics when the GitHub error body is %s", async (_name, body) => {
-    const worker = createGitHubWebhookProcessorWorker({
-      fetch: async () =>
-        new Response(body, {
-          headers: { "x-github-request-id": "HEADERS_ONLY" },
-          status: 403,
-        }),
-    });
-    const message = createMessage(job);
-    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      await invokeQueue(worker, [message], createTokenExchangeEnvironment());
-
-      expect(consoleWarn).toHaveBeenCalledExactlyOnceWith(
-        "github_webhook_job_retrying",
-        expect.objectContaining({
-          error: "GitHubReactionError",
-          github: { requestId: "HEADERS_ONLY" },
-          status: 403,
-        }),
-      );
-      expect(message.ack).not.toHaveBeenCalled();
-      expect(message.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
-    } finally {
-      consoleWarn.mockRestore();
-    }
-  });
-
-  it("retries a forbidden response when its body cannot be read", async () => {
-    const worker = createGitHubWebhookProcessorWorker({
-      fetch: async () =>
-        new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.error(new Error("body unavailable"));
-            },
-          }),
-          {
-            headers: { "x-github-request-id": "UNREADABLE" },
+    ["a non-object", "[]", {}],
+    ["an object without diagnostic fields", "{}", {}],
+    ["malformed JSON", "{", {}],
+    ["a 16 KiB body", '{"message":"ok"}'.padEnd(16 * 1024), { message: "ok" }],
+    ["an oversized body", '{"message":"ok"}'.padEnd(16 * 1024 + 1), { bodyReadFailed: true }],
+    [
+      "an unreadable body",
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new Error("body unavailable"));
+        },
+      }),
+      { bodyReadFailed: true },
+    ],
+    [
+      "a long message",
+      JSON.stringify({ message: "m".repeat(1025) }),
+      { message: "m".repeat(1024) },
+    ],
+  ] as const)(
+    "keeps header diagnostics and retry timing for %s",
+    async (_name, body, diagnostics) => {
+      const worker = createGitHubWebhookProcessorWorker({
+        fetch: async () =>
+          new Response(body, {
+            headers: { "x-github-request-id": "HEADERS_ONLY", "retry-after": "123" },
             status: 403,
-          },
-        ),
-    });
-    const message = createMessage(job);
-
-    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      await invokeQueue(worker, [message], createTokenExchangeEnvironment());
-
-      expect(consoleWarn).toHaveBeenCalledWith(
-        "github_webhook_job_retrying",
-        expect.objectContaining({
-          github: { bodyReadFailed: true, requestId: "UNREADABLE" },
-        }),
-      );
-    } finally {
-      consoleWarn.mockRestore();
-    }
-    expect(message.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
-    expect(message.ack).not.toHaveBeenCalled();
-  });
+          }),
+      });
+      const message = createMessage(job);
+      const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        await invokeQueue(worker, [message], createTokenExchangeEnvironment());
+        expect(consoleWarn).toHaveBeenCalledExactlyOnceWith(
+          "github_webhook_job_retrying",
+          expect.objectContaining({
+            error: "GitHubReactionError",
+            github: { requestId: "HEADERS_ONLY", retryAfter: "123", ...diagnostics },
+            status: 403,
+          }),
+        );
+        expect(message.ack).not.toHaveBeenCalled();
+        expect(message.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 123 });
+      } finally {
+        consoleWarn.mockRestore();
+      }
+    },
+  );
 
   it("retries a secondary rate limit with primary quota remaining", async () => {
     const message = createMessage(job);
@@ -640,27 +550,46 @@ describe("cyspbot-github-webhook-processor", () => {
     ["retry-after", { "retry-after": "3600" }, 3600],
     ["primary reset", { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1893457800" }, 1800],
     [
-      "both waiting periods",
+      "longer primary reset",
       { "retry-after": "120", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1893457800" },
       1800,
     ],
+    [
+      "longer retry-after",
+      { "retry-after": "3600", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1893457800" },
+      3600,
+    ],
     ["maximum queue delay", { "retry-after": "172800" }, 86400],
     ["zero delay", { "retry-after": "0" }, 60],
-    ["invalid delay", { "retry-after": "1e3" }, 60],
-    ["negative delay", { "retry-after": "-1" }, 60],
-    ["fractional delay", { "retry-after": "1.5" }, 60],
-    ["overflow delay", { "retry-after": "999999999999999999999" }, 60],
+    ["valid hint below backoff", { "retry-after": "90" }, 90],
+    ["valid hint beyond the diagnostic log limit", { "retry-after": "90".padStart(1026, "0") }, 90],
+    [
+      "valid reset despite malformed retry-after",
+      { "retry-after": "-1", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1893457800" },
+      1800,
+    ],
+    ["invalid delay", { "retry-after": "1e3" }, 240],
+    ["negative delay", { "retry-after": "-1" }, 240],
+    ["fractional delay", { "retry-after": "1.5" }, 240],
+    ["overflow delay", { "retry-after": "999999999999999999999" }, 240],
     ["past reset", { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1" }, 60],
+    [
+      "valid retry-after despite malformed reset",
+      { "retry-after": "120", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1e10" },
+      120,
+    ],
+    ["missing reset", { "x-ratelimit-remaining": "0" }, 240],
     [
       "reset with available quota",
       { "x-ratelimit-remaining": "1", "x-ratelimit-reset": "1893457800" },
-      60,
+      240,
     ],
   ] as const)("respects %s", async (_name, headers, delaySeconds) => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2030-01-01T00:00:00.000Z"));
+    // On attempt three the 240s fallback is distinct from a valid hint's 60s floor.
+    vi.setSystemTime(new Date("2030-01-01T00:00:00.750Z"));
     try {
-      const message = createMessage(job);
+      const message = { ...createMessage(job), attempts: 3 };
       await invokeQueue(
         createGitHubWebhookProcessorWorker({
           fetch: async () => new Response(null, { status: 429, headers }),
@@ -695,8 +624,12 @@ describe("cyspbot-github-webhook-processor", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("backs off repeated failures without waiting hints", async () => {
-    const message = { ...createMessage(job), attempts: 4 };
+  it.each([
+    [4, 480],
+    [11, 61440],
+    [12, 86400],
+  ])("bounds backoff without hints on attempt %i", async (attempts, delaySeconds) => {
+    const message = { ...createMessage(job), attempts };
     await invokeQueue(
       createGitHubWebhookProcessorWorker({
         fetch: async () => new Response(null, { status: 503 }),
@@ -704,7 +637,8 @@ describe("cyspbot-github-webhook-processor", () => {
       [message],
       createTokenExchangeEnvironment(),
     );
-    expect(message.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 480 });
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds });
   });
 
   it.each([
@@ -732,21 +666,6 @@ describe("cyspbot-github-webhook-processor", () => {
     } finally {
       consoleWarn.mockRestore();
     }
-    expect(message.ack).not.toHaveBeenCalled();
-    expect(message.retry).toHaveBeenCalledExactlyOnceWith();
-  });
-
-  it("keeps the queue default for transport failures", async () => {
-    const message = { ...createMessage(job), attempts: 4 };
-    await invokeQueue(
-      createGitHubWebhookProcessorWorker({
-        fetch: async () => {
-          throw new TypeError("network unavailable");
-        },
-      }),
-      [message],
-      createTokenExchangeEnvironment(),
-    );
     expect(message.ack).not.toHaveBeenCalled();
     expect(message.retry).toHaveBeenCalledExactlyOnceWith();
   });

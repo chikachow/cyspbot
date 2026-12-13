@@ -36,58 +36,40 @@ describe("bounded body reading", () => {
     });
   });
 
-  it("accepts a body at the exact byte limit", async () => {
-    await expect(readBodyUpTo(new Response("abc").body, 3)).resolves.toEqual({
-      bytes: new TextEncoder().encode("abc"),
+  it("assembles chunks in order at the exact byte limit", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0, 255]));
+        controller.enqueue(new Uint8Array([3]));
+        controller.close();
+      },
+    });
+
+    await expect(readBodyUpTo(body, 3)).resolves.toEqual({
+      bytes: new Uint8Array([0, 255, 3]),
       ok: true,
     });
+    expect(body.locked).toBe(false);
   });
 
-  it("stops reading and requests cancellation after the byte limit", async () => {
-    const cancel = vi.fn();
-    let pullCount = 0;
-    const body = new ReadableStream<Uint8Array>(
-      {
-        cancel,
-        pull(controller) {
-          pullCount += 1;
-          controller.enqueue(new Uint8Array(2));
-        },
-      },
-      { highWaterMark: 0 },
-    );
+  it.each([
+    ["resolves", () => Promise.resolve()],
+    ["stalls", () => new Promise<void>(() => undefined)],
+    ["rejects", () => Promise.reject(new Error("transport cancellation failed"))],
+  ] as const)(
+    "stops at the first oversized chunk even when cancellation %s",
+    async (_name, cancelBody) => {
+      const cancel = vi.fn(cancelBody);
+      const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+        if (pull.mock.calls.length > 2) throw new Error("read beyond the oversized chunk");
+        controller.enqueue(new Uint8Array(2));
+      });
+      const body = new ReadableStream<Uint8Array>({ cancel, pull }, { highWaterMark: 0 });
 
-    await expect(readBodyUpTo(body, 3)).resolves.toEqual({ ok: false });
-    expect(pullCount).toBe(2);
-    expect(cancel).toHaveBeenCalledOnce();
-  });
-
-  it("does not wait for transport cancellation before rejecting an oversized body", async () => {
-    const body = new ReadableStream<Uint8Array>(
-      {
-        cancel: () => new Promise<void>(() => undefined),
-        pull(controller) {
-          controller.enqueue(new Uint8Array(2));
-        },
-      },
-      { highWaterMark: 0 },
-    );
-
-    await expect(readBodyUpTo(body, 1)).resolves.toEqual({ ok: false });
-  });
-
-  it("ignores a rejected best-effort transport cancellation", async () => {
-    const body = new ReadableStream<Uint8Array>(
-      {
-        cancel: () => Promise.reject(new Error("transport cancellation failed")),
-        pull(controller) {
-          controller.enqueue(new Uint8Array(2));
-        },
-      },
-      { highWaterMark: 0 },
-    );
-
-    await expect(readBodyUpTo(body, 1)).resolves.toEqual({ ok: false });
-    await Promise.resolve();
-  });
+      await expect(readBodyUpTo(body, 3)).resolves.toEqual({ ok: false });
+      expect(pull).toHaveBeenCalledTimes(2);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+    },
+  );
 });

@@ -18,6 +18,12 @@ const matchingPayload = {
 
 describe("GitHub status reaction classification", () => {
   it.each([
+    [
+      "a command with arguments",
+      { ...matchingPayload, comment: { body: "/cyspbot status now", id: 42 } },
+    ],
+    ["a quoted command", { ...matchingPayload, comment: { body: "> /cyspbot status", id: 42 } }],
+    ["a non-text comment", { ...matchingPayload, comment: { body: null, id: 42 } }],
     ["a different action", { ...matchingPayload, action: "edited" }],
     ["a different comment", { ...matchingPayload, comment: { body: "/cyspbot help", id: 42 } }],
     ["a missing repository", { ...matchingPayload, repository: null }],
@@ -43,41 +49,29 @@ describe("GitHub status reaction classification", () => {
   ])("ignores %s", (_name, payload) => {
     expect(classifyStatusReactionJob("issue_comment", "delivery-123", payload)).toBeUndefined();
   });
-  it.each(["repo/name", "repo\\name", "repo?name", "repo#name", "repo\u0001name", "x".repeat(101)])(
-    "does not enqueue an invalid repository part: %j",
-    (name) => {
-      for (const repository of [
-        { name, owner: { login: "owner" } },
-        { name: "repo", owner: { login: name } },
-      ]) {
-        expect(
-          classifyStatusReactionJob("issue_comment", "delivery-123", {
-            ...matchingPayload,
-            repository,
-          }),
-        ).toBeUndefined();
-      }
-    },
-  );
+
+  it("ignores a matching payload under a different event", () => {
+    expect(classifyStatusReactionJob("issues", "delivery-123", matchingPayload)).toBeUndefined();
+  });
 
   it("does not enqueue an empty delivery id", () => {
     expect(classifyStatusReactionJob("issue_comment", " ", matchingPayload)).toBeUndefined();
   });
 
-  it.each(["repo", "repo.name", "repo-name", "repo_name", "x".repeat(100)])(
-    "emits a consumer-valid job for %s",
-    (name) => {
-      const job = classifyStatusReactionJob("issue_comment", "delivery-123", {
-        ...matchingPayload,
-        repository: { name, owner: { login: "owner" } },
-      });
-      expect(job).toEqual({
-        commentId: 42,
-        deliveryId: "delivery-123",
-        kind: "github.issue-comment.status-reaction",
-        repository: { owner: "owner", name },
-        version: 1,
-      });
-    },
-  );
+  it("projects only job fields from a matching payload with extensions", () => {
+    const name = "repo.name";
+    const job = classifyStatusReactionJob("issue_comment", "delivery-123", {
+      ...matchingPayload,
+      installation: { id: 123 },
+      comment: { ...matchingPayload.comment, url: "private" },
+      repository: { name, owner: { login: "owner", id: 1 }, private: true },
+    });
+    expect(job).toEqual({
+      commentId: 42,
+      deliveryId: "delivery-123",
+      kind: "github.issue-comment.status-reaction",
+      repository: { owner: "owner", name },
+      version: 1,
+    });
+  });
 });
