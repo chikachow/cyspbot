@@ -1,4 +1,5 @@
 import { resolveSecretText, type SecretTextBinding } from "./secrets.ts";
+import { tryParseUtf8Json } from "@cyspbot/http/body";
 import { jsonResponse, problemResponse } from "@cyspbot/http/problem-details";
 import type { GitHubIssueCommentStatusReactionJob } from "@cyspbot/github-webhook-jobs";
 import { readRequestBodyUpTo } from "@cyspbot/http/request-body";
@@ -60,13 +61,8 @@ export async function handleGitHubWebhookRequest(
     return envelope;
   }
 
-  let payload: unknown;
-
-  try {
-    payload = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(envelope.body),
-    );
-  } catch {
+  const payload = tryParseUtf8Json(envelope.body);
+  if (payload === undefined) {
     logWebhookRejection(400, request, envelope);
     return problemResponse(400);
   }

@@ -1,4 +1,4 @@
-import { readBodyUpTo } from "@cyspbot/http/body";
+import { readBodyUpTo, tryParseUtf8Json } from "@cyspbot/http/body";
 
 const tokenExchangeGrantType = "urn:ietf:params:oauth:grant-type:token-exchange";
 const requestedTokenType = "urn:ietf:params:oauth:token-type:access_token";
@@ -74,11 +74,14 @@ export async function requestGitHubAppInstallationToken(
     },
   );
 
+  const body = await readBodyUpTo(response.body, maxBrokerResponseBytes);
+  const payload = body.ok ? tryParseUtf8Json(body.bytes) : undefined;
+
   if (!response.ok) {
-    throw await readBrokerError(response);
+    throw brokerError(response.status, payload);
   }
 
-  return readInstallationAccessToken(response, scope);
+  return parseInstallationAccessToken(payload, scope);
 }
 
 function requireWorkloadIdentityIssuer(value: unknown): WorkloadIdentityIssuerBinding {
@@ -97,11 +100,9 @@ function requireIssuedToken(value: unknown): string {
   return requireNonEmptyString(value["token"], "IssuedToken.token");
 }
 
-async function readBrokerError(response: Response): Promise<GitHubAppTokenBrokerError> {
-  const body = await readJsonBody(response);
-
+function brokerError(status: number, body: unknown): GitHubAppTokenBrokerError {
   if (!isRecord(body)) {
-    return new GitHubAppTokenBrokerError(response.status, "invalid_response");
+    return new GitHubAppTokenBrokerError(status, "invalid_response");
   }
 
   const error = body["error"];
@@ -114,15 +115,13 @@ async function readBrokerError(response: Response): Promise<GitHubAppTokenBroker
       ? descriptionValue
       : undefined;
 
-  return new GitHubAppTokenBrokerError(response.status, code, description);
+  return new GitHubAppTokenBrokerError(status, code, description);
 }
 
-async function readInstallationAccessToken(
-  response: Response,
+function parseInstallationAccessToken(
+  body: unknown,
   requestedScope: string,
-): Promise<GitHubAppInstallationAccessToken> {
-  const body = await readJsonBody(response);
-
+): GitHubAppInstallationAccessToken {
   if (!isRecord(body)) {
     throw new TypeError("GitHub App token broker returned an invalid token response.");
   }
@@ -147,22 +146,6 @@ async function readInstallationAccessToken(
     scope:
       body["scope"] === undefined ? requestedScope : requireNonEmptyString(body["scope"], "scope"),
   };
-}
-
-async function readJsonBody(response: Response): Promise<unknown> {
-  const body = await readBodyUpTo(response.body, maxBrokerResponseBytes);
-
-  if (!body.ok) {
-    return undefined;
-  }
-
-  try {
-    return JSON.parse(
-      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body.bytes),
-    );
-  } catch {
-    return undefined;
-  }
 }
 
 function isWorkloadIdentityIssuerBinding(value: unknown): value is WorkloadIdentityIssuerBinding {
