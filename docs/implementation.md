@@ -10,7 +10,7 @@ cyspbot is a pnpm workspace with three deployable Cloudflare Workers:
 
 Shared packages:
 
-- `packages/http` provides bounded body reading, request-body handling, JSON responses, and problem-details responses.
+- `packages/http` provides bounded body reading, request-body handling, strict UTF-8 JSON parsing for webhook deliveries and broker responses, JSON responses, and problem-details responses.
 - `packages/token-exchange` provides the internal RFC 8693 Token Exchange Client.
 - `packages/github-webhook-jobs` provides the versioned job contract shared by the webhook receiver and processor.
 

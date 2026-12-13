@@ -7,6 +7,15 @@ export type BoundedBodyRead =
       ok: false;
     };
 
+// Invalid UTF-8 or JSON yields undefined, distinct from every JSON value including null.
+export function tryParseUtf8Json(bytes: Uint8Array): unknown {
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
+  } catch {
+    return undefined;
+  }
+}
+
 export async function readBodyUpTo(
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
