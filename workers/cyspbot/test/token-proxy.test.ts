@@ -3,11 +3,7 @@ import cyspbotWorker from "../src/index.ts";
 
 const endpoint = "https://broker.example/github/apps/example-app/token";
 
-function invoke(request: Request, fixture: { fetch: unknown; TOKEN_PROXY_ENDPOINT?: unknown }) {
-  const env = {
-    TOKEN_PROXY_ENDPOINT: fixture.TOKEN_PROXY_ENDPOINT,
-    GITHUB_APP_TOKEN_BROKER: { fetch: fixture.fetch },
-  };
+function invoke(request: Request, env: unknown) {
   const handler = cyspbotWorker.fetch!;
   return handler(
     request as Parameters<typeof handler>[0],
@@ -16,53 +12,65 @@ function invoke(request: Request, fixture: { fetch: unknown; TOKEN_PROXY_ENDPOIN
   );
 }
 
+async function expectUnavailable(response: Response) {
+  expect(response.status).toBe(503);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("pragma")).toBe("no-cache");
+  await expect(response.json()).resolves.toEqual({ error: "temporarily_unavailable" });
+}
+
 describe("Token Endpoint proxy", () => {
   const globalFetch = vi.fn();
+  const unusedBroker = { fetch: vi.fn() };
   beforeEach(() => {
-    vi.stubGlobal("fetch", globalFetch);
+    vi.stubGlobal("fetch", globalFetch.mockClear());
+    unusedBroker.fetch.mockClear();
   });
   afterEach(() => {
-    expect(globalFetch).not.toHaveBeenCalled();
-    globalFetch.mockClear();
     vi.unstubAllGlobals();
+    expect(globalFetch).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, {}, { fetch: "invalid" }])(
-    "isolates missing or broken binding %s from root and fallback without public-fetch fallback",
-    async (GITHUB_APP_TOKEN_BROKER) => {
-      const handler = cyspbotWorker.fetch!;
-      const env: unknown = { TOKEN_PROXY_ENDPOINT: endpoint, GITHUB_APP_TOKEN_BROKER };
-      for (const [path, method, status] of [
-        ["/", "GET", 200],
-        ["/", "HEAD", 200],
-        ["/", "POST", 405],
-        ["/token/", "POST", 404],
-        ["/absent", "GET", 404],
-        ["/token", "POST", 503],
-      ] as const) {
-        const response = await handler(
-          new Request(`https://vanity.example${path}`, { method }) as Parameters<typeof handler>[0],
-          env as CyspbotEnv,
-          {} as ExecutionContext,
-        );
-        expect(response.status).toBe(status);
-        if (path === "/token") {
-          expect(response.headers.get("cache-control")).toBe("no-store");
-          expect(response.headers.get("pragma")).toBe("no-cache");
-          await expect(response.json()).resolves.toEqual({ error: "temporarily_unavailable" });
-        } else if (method === "GET" && path === "/") {
-          await expect(response.text()).resolves.toContain("beep, boop");
-        } else {
-          await expect(response.text()).resolves.toBe("");
-        }
+  it.each([
+    ["missing broker", { TOKEN_PROXY_ENDPOINT: endpoint }],
+    ["missing fetch", { TOKEN_PROXY_ENDPOINT: endpoint, GITHUB_APP_TOKEN_BROKER: {} }],
+    [
+      "unusable fetch",
+      { TOKEN_PROXY_ENDPOINT: endpoint, GITHUB_APP_TOKEN_BROKER: { fetch: "invalid" } },
+    ],
+    ["missing endpoint", { GITHUB_APP_TOKEN_BROKER: unusedBroker }],
+    [
+      "invalid endpoint",
+      { TOKEN_PROXY_ENDPOINT: "not a URL", GITHUB_APP_TOKEN_BROKER: unusedBroker },
+    ],
+  ] as const)("isolates a %s from root and fallback", async (_name, env) => {
+    for (const [path, method, status] of [
+      ["/", "GET", 200],
+      ["/", "HEAD", 200],
+      ["/", "POST", 405],
+      ["/token/", "POST", 404],
+      ["/absent", "GET", 404],
+    ] as const) {
+      const response = await invoke(new Request(`https://vanity.example${path}`, { method }), env);
+      expect(response.status).toBe(status);
+      if (method === "GET" && path === "/") {
+        await expect(response.text()).resolves.toContain("beep, boop");
+      } else {
+        await expect(response.text()).resolves.toBe("");
       }
-    },
-  );
+    }
+    await expectUnavailable(
+      await invoke(new Request("https://vanity.example/token", { method: "POST" }), env),
+    );
+    expect(unusedBroker.fetch).not.toHaveBeenCalled();
+  });
+
   it.each([200, 400, 401, 429, 503])(
     "preserves broker status %i, headers and bytes",
     async (status) => {
       const body = new Uint8Array([0, 255, 38, 61, 43]);
-      const response = new Response(body, {
+      const brokerBytes = new Uint8Array([128, 0, 13, 10]);
+      const response = new Response(brokerBytes, {
         status,
         headers: {
           "cache-control": "no-store",
@@ -72,17 +80,7 @@ describe("Token Endpoint proxy", () => {
           location: "https://untrusted.example/",
         },
       });
-      const fetch = vi.fn(async (request: Request) => {
-        expect(request.url).toBe(endpoint);
-        expect(request.method).toBe("POST");
-        expect(request.redirect).toBe("manual");
-        expect(request.headers.get("cf-connecting-ip")).toBe("192.0.2.10");
-        expect(request.headers.get("x-real-ip")).toBe("192.0.2.10");
-        expect(request.headers.has("host")).toBe(false);
-        expect(request.headers.get("content-type")).toBe("application/x-www-form-urlencoded");
-        expect(new Uint8Array(await request.arrayBuffer())).toEqual(body);
-        return response;
-      });
+      const fetch = vi.fn(async (_request: Request) => response);
       const actual = await invoke(
         new Request("https://vanity.example/token?ignored=1", {
           method: "POST",
@@ -94,8 +92,19 @@ describe("Token Endpoint proxy", () => {
             "content-type": "application/x-www-form-urlencoded",
           },
         }),
-        { fetch, TOKEN_PROXY_ENDPOINT: endpoint },
+        { GITHUB_APP_TOKEN_BROKER: { fetch }, TOKEN_PROXY_ENDPOINT: endpoint },
       );
+      expect(fetch).toHaveBeenCalledOnce();
+      const [request] = fetch.mock.calls[0]!;
+      expect(request.url).toBe(endpoint);
+      expect(request.method).toBe("POST");
+      expect(request.redirect).toBe("manual");
+      expect(request.headers.get("cf-connecting-ip")).toBe("192.0.2.10");
+      expect(request.headers.get("x-real-ip")).toBe("192.0.2.10");
+      expect(request.headers.has("host")).toBe(false);
+      expect(request.headers.get("content-type")).toBe("application/x-www-form-urlencoded");
+      expect(new Uint8Array(await request.arrayBuffer())).toEqual(body);
+
       expect(actual.status).toBe(status);
       expect(Object.fromEntries(actual.headers)).toEqual({
         "cache-control": "no-store",
@@ -104,8 +113,7 @@ describe("Token Endpoint proxy", () => {
         "retry-after": "30",
         "www-authenticate": "Bearer",
       });
-      expect(new Uint8Array(await actual.arrayBuffer())).toEqual(body);
-      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(new Uint8Array(await actual.arrayBuffer())).toEqual(brokerBytes);
     },
   );
 
@@ -130,135 +138,89 @@ describe("Token Endpoint proxy", () => {
           method: "POST",
           body: "subject_token=secret",
         }),
-        { fetch, TOKEN_PROXY_ENDPOINT: endpoint },
+        { GITHUB_APP_TOKEN_BROKER: { fetch }, TOKEN_PROXY_ENDPOINT: endpoint },
       );
-      expect(response.status).toBe(503);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.headers.get("pragma")).toBe("no-cache");
+      await expectUnavailable(response);
       expect(response.headers.has("location")).toBe(false);
       expect(response.headers.has("x-diagnostic")).toBe(false);
       expect(response.headers.has("retry-after")).toBe(false);
-      await expect(response.json()).resolves.toEqual({ error: "temporarily_unavailable" });
       expect(fetch).toHaveBeenCalledTimes(1);
       if (body !== null) expect(cancel).toHaveBeenCalledTimes(1);
     },
   );
 
-  it("does not await or expose failed redirect body cancellation", async () => {
-    const cancel = vi.fn(async () => {
-      throw new Error("secret cancellation diagnostic");
-    });
-    const response = await invoke(new Request("https://vanity.example/token"), {
-      fetch: async () => new Response(new ReadableStream({ cancel }), { status: 307 }),
-      TOKEN_PROXY_ENDPOINT: endpoint,
-    });
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: "temporarily_unavailable" });
-    expect(cancel).toHaveBeenCalledTimes(1);
-  });
-
-  it("returns the sanitized error while redirect body cancellation remains pending", async () => {
-    const cancel = vi.fn(() => new Promise<void>(() => {}));
-    const response = await invoke(new Request("https://vanity.example/token"), {
-      fetch: async () => new Response(new ReadableStream({ cancel }), { status: 308 }),
-      TOKEN_PROXY_ENDPOINT: endpoint,
-    });
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: "temporarily_unavailable" });
-    expect(cancel).toHaveBeenCalledTimes(1);
-  });
+  it.each([
+    [
+      "rejects",
+      async () => {
+        throw new Error("secret cancellation diagnostic");
+      },
+    ],
+    ["stalls", () => new Promise<void>(() => undefined)],
+  ] as const)(
+    "returns a sanitized error even if redirect cleanup %s",
+    async (_name, cancelBody) => {
+      const cancel = vi.fn(cancelBody);
+      const response = await invoke(new Request("https://vanity.example/token"), {
+        GITHUB_APP_TOKEN_BROKER: {
+          fetch: async () => new Response(new ReadableStream({ cancel }), { status: 307 }),
+        },
+        TOKEN_PROXY_ENDPOINT: endpoint,
+      });
+      await expectUnavailable(response);
+      expect(cancel).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["GET", "HEAD", "PUT", "OPTIONS"])(
     "forwards %s for the broker to classify",
     async (method) => {
-      const fetch = vi.fn(async (request: Request) => {
-        expect(request.method).toBe(method);
-        expect(request.headers.has("cf-connecting-ip")).toBe(false);
-        expect(request.headers.has("x-real-ip")).toBe(false);
-        return new Response(null, { status: 400 });
-      });
-      expect(
-        (
-          await invoke(
-            new Request("https://vanity.example/token", {
-              method,
-              headers: { "x-real-ip": "198.51.100.99" },
-            }),
-            {
-              fetch,
-              TOKEN_PROXY_ENDPOINT: endpoint,
-            },
-          )
-        ).status,
-      ).toBe(400);
-      expect(fetch).toHaveBeenCalledTimes(1);
+      const fetch = vi.fn(async (_request: Request) => new Response(null, { status: 400 }));
+      const response = await invoke(
+        new Request("https://vanity.example/token", {
+          method,
+          headers: { "x-real-ip": "198.51.100.99" },
+        }),
+        { GITHUB_APP_TOKEN_BROKER: { fetch }, TOKEN_PROXY_ENDPOINT: endpoint },
+      );
+      expect(response.status).toBe(400);
+      expect(fetch).toHaveBeenCalledOnce();
+      const [request] = fetch.mock.calls[0]!;
+      expect(request.method).toBe(method);
+      expect(request.headers.has("cf-connecting-ip")).toBe(false);
+      expect(request.headers.has("x-real-ip")).toBe(false);
     },
   );
 
   it.each(["/token/", "/tokenized", "/github/apps/example-app/token"])(
     "does not forward %s",
     async (path) => {
-      const fetch = vi.fn();
-      expect(
-        (
-          await invoke(new Request(`https://vanity.example${path}`), {
-            fetch,
-          })
-        ).status,
-      ).toBe(404);
-      expect(fetch).not.toHaveBeenCalled();
+      const response = await invoke(new Request(`https://vanity.example${path}`), {
+        GITHUB_APP_TOKEN_BROKER: unusedBroker,
+        TOKEN_PROXY_ENDPOINT: endpoint,
+      });
+      expect(response.status).toBe(404);
+      expect(unusedBroker.fetch).not.toHaveBeenCalled();
     },
   );
 
   it.each([
-    undefined,
+    "https://:pass@broker.example/github/apps/a/token",
+    "https://user@broker.example/github/apps/a/token",
+    "https://broker.example/github/apps/bad--slug/token",
     "http://broker.example/github/apps/a/token",
-    "https://user:pass@broker.example/github/apps/a/token",
     "https://broker.example/token",
     `${endpoint}?app=other`,
     `${endpoint}#fragment`,
   ])("rejects invalid deployment endpoint %s before I/O", async (url) => {
     const fetch = vi.fn();
     const response = await invoke(new Request("https://vanity.example/token"), {
-      fetch,
+      GITHUB_APP_TOKEN_BROKER: { fetch },
       TOKEN_PROXY_ENDPOINT: url,
     });
-    expect(response.status).toBe(503);
-    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expectUnavailable(response);
     expect(fetch).not.toHaveBeenCalled();
   });
-
-  it.each([undefined, "not a URL"])(
-    "isolates missing or invalid endpoint %s from root and fallback",
-    async (TOKEN_PROXY_ENDPOINT) => {
-      const fetch = vi.fn();
-      for (const [path, method, status] of [
-        ["/", "GET", 200],
-        ["/", "HEAD", 200],
-        ["/", "POST", 405],
-        ["/token/", "POST", 404],
-        ["/absent", "GET", 404],
-      ] as const) {
-        const response = await invoke(new Request(`https://vanity.example${path}`, { method }), {
-          fetch,
-          TOKEN_PROXY_ENDPOINT,
-        });
-        expect(response.status).toBe(status);
-        if (method === "GET" && path === "/") {
-          await expect(response.text()).resolves.toContain("beep, boop");
-        } else {
-          await expect(response.text()).resolves.toBe("");
-        }
-      }
-      expect(fetch).not.toHaveBeenCalled();
-      const tokenResponse = await invoke(new Request("https://vanity.example/token"), {
-        fetch,
-        TOKEN_PROXY_ENDPOINT,
-      });
-      expect(tokenResponse.status).toBe(503);
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
 
   it("sanitizes transport failure without retries", async () => {
     const fetch = vi.fn(async () => {
@@ -267,12 +229,11 @@ describe("Token Endpoint proxy", () => {
     const response = await invoke(
       new Request("https://vanity.example/token", { method: "POST", body: "secret assertion" }),
       {
-        fetch,
+        GITHUB_APP_TOKEN_BROKER: { fetch },
         TOKEN_PROXY_ENDPOINT: endpoint,
       },
     );
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ error: "temporarily_unavailable" });
+    await expectUnavailable(response);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

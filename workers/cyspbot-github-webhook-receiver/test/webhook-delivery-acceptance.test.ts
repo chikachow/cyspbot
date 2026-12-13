@@ -2,18 +2,19 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { GitHubIssueCommentStatusReactionJob } from "@cyspbot/github-webhook-jobs";
 import { fetchGitHubWebhookReceiver, type TestWebhookEnv } from "./support/worker.ts";
-import { githubWebhookHeaders } from "./support/webhook.ts";
+import { githubWebhookHeaders, githubWebhookTestSecret } from "./support/webhook.ts";
 
 const testWebhookConfig = {
   GITHUB_APP_ID: "000000",
-  GITHUB_WEBHOOK_SECRET: "test-webhook-secret",
+  GITHUB_WEBHOOK_SECRET: githubWebhookTestSecret,
 } satisfies Pick<TestWebhookEnv, "GITHUB_APP_ID" | "GITHUB_WEBHOOK_SECRET">;
 
-const statusCommentBody = JSON.stringify({
+const statusComment = {
   action: "created",
   comment: { body: "/cyspbot status", id: 42 },
   repository: { name: "cyspbot", owner: { login: "chikachow" } },
-});
+};
+const statusCommentBody = JSON.stringify(statusComment);
 
 const statusReactionJob = {
   commentId: 42,
@@ -22,6 +23,14 @@ const statusReactionJob = {
   repository: { name: "cyspbot", owner: "chikachow" },
   version: 1,
 } satisfies GitHubIssueCommentStatusReactionJob;
+
+function statusRequest(body = statusCommentBody, deliveryId = "delivery-123") {
+  return new Request("https://example.test/github/webhooks", {
+    body,
+    headers: githubWebhookHeaders(body, githubWebhookTestSecret, "issue_comment", deliveryId),
+    method: "POST",
+  });
+}
 
 describe("webhook delivery acceptance", () => {
   it.each([
@@ -34,20 +43,14 @@ describe("webhook delivery acceptance", () => {
     ["content-type", "text/plain", 415, "Unsupported Media Type"],
     ["content-type", "text/plain; application/json", 415, "Unsupported Media Type"],
   ] as const)("rejects %s=%s without publishing", async (header, value, status, title) => {
-    const headers = new Headers(
-      githubWebhookHeaders(statusCommentBody, "test-webhook-secret", "issue_comment"),
-    );
-    if (value === undefined) headers.delete(header);
-    else headers.set(header, value);
+    const request = statusRequest();
+    if (value === undefined) request.headers.delete(header);
+    else request.headers.set(header, value);
     const send = vi.fn();
-    const response = await fetchGitHubWebhookReceiver(
-      new Request("https://example.test/github/webhooks", {
-        body: new TextEncoder().encode(statusCommentBody),
-        headers,
-        method: "POST",
-      }),
-      { ...testWebhookConfig, GITHUB_WEBHOOK_JOBS: { send } },
-    );
+    const response = await fetchGitHubWebhookReceiver(request, {
+      ...testWebhookConfig,
+      GITHUB_WEBHOOK_JOBS: { send },
+    });
 
     expect(response.status).toBe(status);
     expect(response.headers.get("content-type")).toBe("application/problem+json; charset=utf-8");
@@ -55,18 +58,19 @@ describe("webhook delivery acceptance", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, ""])("rejects an absent or empty Webhook Secret: %j", async (secret) => {
+  it.each([
+    ["an absent secret", undefined],
+    ["an empty secret", ""],
+    ["an empty Secrets Store result", { get: async () => "" }],
+  ] as const)("rejects %s before accepting a matching delivery", async (_name, secret) => {
     const send = vi.fn();
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      const response = await fetchGitHubWebhookReceiver(
-        new Request("https://example.test/github/webhooks", { method: "POST" }),
-        {
-          GITHUB_APP_ID: "000000",
-          GITHUB_WEBHOOK_JOBS: { send },
-          ...(secret === undefined ? {} : { GITHUB_WEBHOOK_SECRET: secret }),
-        },
-      );
+      const response = await fetchGitHubWebhookReceiver(statusRequest(), {
+        GITHUB_APP_ID: "000000",
+        GITHUB_WEBHOOK_JOBS: { send },
+        ...(secret === undefined ? {} : { GITHUB_WEBHOOK_SECRET: secret }),
+      });
       expect(response.status).toBe(500);
       await expect(response.json()).resolves.toEqual({
         status: 500,
@@ -80,26 +84,18 @@ describe("webhook delivery acceptance", () => {
     }
   });
 
-  it.each([".", "..", "high surrogate", "low surrogate"])(
-    "acknowledges without publishing a status job with an invalid repository segment: %s",
-    async (example) => {
-      const name = example.endsWith("surrogate")
-        ? String.fromCharCode(example === "high surrogate" ? 0xd800 : 0xdfff)
-        : example;
+  it.each(["..", "\ud800"])(
+    "acknowledges without publishing a matching command for invalid repository %j",
+    async (name) => {
       const send = vi.fn();
       const body = JSON.stringify({
-        action: "created",
-        comment: { body: "/cyspbot status", id: 42 },
-        repository: { name, owner: { login: "owner" } },
+        ...statusComment,
+        repository: { ...statusComment.repository, name },
       });
-      const response = await fetchGitHubWebhookReceiver(
-        new Request("https://example.test/github/webhooks", {
-          body,
-          headers: githubWebhookHeaders(body, "test-webhook-secret", "issue_comment"),
-          method: "POST",
-        }),
-        { ...testWebhookConfig, GITHUB_WEBHOOK_JOBS: { send } },
-      );
+      const response = await fetchGitHubWebhookReceiver(statusRequest(body), {
+        ...testWebhookConfig,
+        GITHUB_WEBHOOK_JOBS: { send },
+      });
 
       expect(response.status).toBe(202);
       await expect(response.json()).resolves.toEqual({ accepted: true });
@@ -113,7 +109,7 @@ describe("webhook delivery acceptance", () => {
       const body = new Uint8Array([34, ...invalid, 34]);
       const send = vi.fn();
       for (const [secret, status] of [
-        ["test-webhook-secret", 400],
+        [githubWebhookTestSecret, 400],
         ["wrong-secret", 401],
       ] as const) {
         const response = await fetchGitHubWebhookReceiver(
@@ -139,7 +135,7 @@ describe("webhook delivery acceptance", () => {
     [42, "42"],
     [{}, "[object Object]"],
     [{ length: 1 }, "[object Object]"],
-    [["test-webhook-secret"], "test-webhook-secret"],
+    [[githubWebhookTestSecret], githubWebhookTestSecret],
   ] as const)(
     "rejects a non-string Secrets Store result before authentication: %j",
     async (value, coercedSecret) => {
@@ -178,7 +174,7 @@ describe("webhook delivery acceptance", () => {
     async (appId) => {
       const body = "{}";
       const send = vi.fn();
-      const headers = new Headers(githubWebhookHeaders(body, "test-webhook-secret", "ping"));
+      const headers = new Headers(githubWebhookHeaders(body, githubWebhookTestSecret, "ping"));
       headers.delete("x-github-hook-installation-target-id");
       const response = await fetchGitHubWebhookReceiver(
         new Request("https://example.test/github/webhooks", { body, headers, method: "POST" }),
@@ -236,7 +232,7 @@ describe("webhook delivery acceptance", () => {
     const result = await fetchGitHubWebhookReceiver(
       new Request("https://example.test/github/webhooks", {
         body,
-        headers: githubWebhookHeaders(body, "test-webhook-secret", "issues", "delivery-issues"),
+        headers: githubWebhookHeaders(body, githubWebhookTestSecret, "issues", "delivery-issues"),
         method: "POST",
       }),
       { ...testWebhookConfig, GITHUB_WEBHOOK_JOBS: { send } },
@@ -247,54 +243,44 @@ describe("webhook delivery acceptance", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("accepts signed github ping webhook deliveries", async () => {
-    const send = vi.fn();
-    const body = JSON.stringify({
-      hook: {
-        active: true,
-      },
+  it.each([
+    "null",
+    "false",
+    "0",
+    '""',
+    "\uFEFF{}",
+    JSON.stringify({
+      hook: { active: true },
       zen: "Speak like a human: caf\u00e9 \ud83d\udc40 \ufffd",
-    });
-
-    const result = await fetchGitHubWebhookReceiver(
+    }),
+  ])("accepts a signed ping with JSON body %j", async (body) => {
+    const send = vi.fn();
+    const response = await fetchGitHubWebhookReceiver(
       new Request("https://example.test/github/webhooks", {
         body,
-        headers: githubWebhookHeaders(body, "test-webhook-secret", "ping"),
+        headers: githubWebhookHeaders(body, githubWebhookTestSecret, "ping"),
         method: "POST",
       }),
       { ...testWebhookConfig, GITHUB_WEBHOOK_JOBS: { send } },
     );
-
-    expect(result.status).toBe(202);
-    await expect(result.json()).resolves.toEqual({ accepted: true, event: "ping" });
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toEqual({ accepted: true, event: "ping" });
     expect(send).not.toHaveBeenCalled();
   });
 
   it("does not return 202 for a status command until the queue write completes", async () => {
     const publishing = Promise.withResolvers<void>();
     const publication = Promise.withResolvers<void>();
-    const body = JSON.stringify({
-      action: "created",
-      comment: { body: "/cyspbot status", id: 42 },
-      repository: { name: "cyspbot", owner: { login: "chikachow" } },
-    });
     let responded = false;
-    const response = fetchGitHubWebhookReceiver(
-      new Request("https://example.test/github/webhooks", {
-        body,
-        headers: githubWebhookHeaders(body, "test-webhook-secret", "issue_comment"),
-        method: "POST",
-      }),
-      {
-        ...testWebhookConfig,
-        GITHUB_WEBHOOK_JOBS: {
-          send: () => {
-            publishing.resolve();
-            return publication.promise;
-          },
+    const response = fetchGitHubWebhookReceiver(statusRequest(), {
+      ...testWebhookConfig,
+      GITHUB_WEBHOOK_JOBS: {
+        send: () => {
+          publishing.resolve();
+          return publication.promise;
         },
       },
-    ).then((result) => {
+    }).then((result) => {
       responded = true;
       return result;
     });
@@ -311,51 +297,25 @@ describe("webhook delivery acceptance", () => {
   });
 
   it("enqueues a job for a newly created status comment", async () => {
-    const jobs: GitHubIssueCommentStatusReactionJob[] = [];
+    const send = vi.fn();
     const body = JSON.stringify({
-      action: "created",
-      comment: {
-        body: "  /cyspbot status  ",
-        id: 42,
-      },
-      repository: {
-        name: "cyspbot",
-        owner: {
-          login: "chikachow",
-        },
-      },
+      ...statusComment,
+      comment: { body: "  /cyspbot status  ", id: 42 },
+    });
+    const request = statusRequest(body, "delivery-job");
+    request.headers.set("content-type", "Application/JSON ; charset=utf-8");
+    const response = await fetchGitHubWebhookReceiver(request, {
+      ...testWebhookConfig,
+      GITHUB_WEBHOOK_JOBS: { send },
     });
 
-    const result = await fetchGitHubWebhookReceiver(
-      new Request("https://example.test/github/webhooks", {
-        body,
-        headers: githubWebhookHeaders(body, "test-webhook-secret", "issue_comment", "delivery-job"),
-        method: "POST",
-      }),
-      {
-        ...testWebhookConfig,
-        GITHUB_WEBHOOK_JOBS: {
-          send: async (job) => {
-            jobs.push(job);
-          },
-        },
-      },
+    expect(response.status).toBe(202);
+    expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    await expect(response.json()).resolves.toEqual({ accepted: true });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      { ...statusReactionJob, deliveryId: "delivery-job" },
+      { contentType: "json" },
     );
-
-    expect(result.status).toBe(202);
-    await expect(result.json()).resolves.toEqual({ accepted: true });
-    expect(jobs).toEqual([
-      {
-        commentId: 42,
-        deliveryId: "delivery-job",
-        kind: "github.issue-comment.status-reaction",
-        repository: {
-          name: "cyspbot",
-          owner: "chikachow",
-        },
-        version: 1,
-      },
-    ]);
   });
 
   it("returns service unavailable and safe diagnostics when publication fails", async () => {
@@ -364,14 +324,10 @@ describe("webhook delivery acceptance", () => {
     });
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      const response = await fetchGitHubWebhookReceiver(
-        new Request("https://example.test/github/webhooks", {
-          body: statusCommentBody,
-          headers: githubWebhookHeaders(statusCommentBody, "test-webhook-secret", "issue_comment"),
-          method: "POST",
-        }),
-        { ...testWebhookConfig, GITHUB_WEBHOOK_JOBS: { send } },
-      );
+      const response = await fetchGitHubWebhookReceiver(statusRequest(), {
+        ...testWebhookConfig,
+        GITHUB_WEBHOOK_JOBS: { send },
+      });
       expect(response.status).toBe(503);
       expect(response.headers.get("content-type")).toBe("application/problem+json; charset=utf-8");
       await expect(response.json()).resolves.toEqual({
@@ -401,14 +357,14 @@ describe("webhook delivery acceptance", () => {
     const result = await fetchGitHubWebhookReceiver(
       new Request("https://example.test/github/webhooks", {
         body,
-        headers: githubWebhookHeaders(body, "test-webhook-secret", "ping"),
+        headers: githubWebhookHeaders(body, githubWebhookTestSecret, "ping"),
         method: "POST",
       }),
       {
         GITHUB_APP_ID: testWebhookConfig.GITHUB_APP_ID,
         GITHUB_WEBHOOK_JOBS: { send },
         GITHUB_WEBHOOK_SECRET: {
-          get: async () => "test-webhook-secret",
+          get: async () => githubWebhookTestSecret,
         },
       },
     );
@@ -421,14 +377,10 @@ describe("webhook delivery acceptance", () => {
   it("publishes each matching delivery when a signed delivery id repeats", async () => {
     const send = vi.fn(async () => ({}));
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const response = await fetchGitHubWebhookReceiver(
-        new Request("https://example.test/github/webhooks", {
-          body: statusCommentBody,
-          headers: githubWebhookHeaders(statusCommentBody, "test-webhook-secret", "issue_comment"),
-          method: "POST",
-        }),
-        { ...testWebhookConfig, GITHUB_WEBHOOK_JOBS: { send } },
-      );
+      const response = await fetchGitHubWebhookReceiver(statusRequest(), {
+        ...testWebhookConfig,
+        GITHUB_WEBHOOK_JOBS: { send },
+      });
       expect(response.status).toBe(202);
       await expect(response.json()).resolves.toEqual({ accepted: true });
     }
@@ -445,7 +397,7 @@ describe("webhook delivery acceptance", () => {
     const result = await fetchGitHubWebhookReceiver(
       new Request("https://example.test/github/webhooks", {
         body,
-        headers: githubWebhookHeaders(body, "test-webhook-secret", "issues"),
+        headers: githubWebhookHeaders(body, githubWebhookTestSecret, "issues"),
         method: "POST",
       }),
       { ...testWebhookConfig, GITHUB_WEBHOOK_JOBS: { send } },
@@ -496,7 +448,7 @@ describe("webhook delivery acceptance", () => {
       const response = await fetchGitHubWebhookReceiver(
         new Request("https://example.test/github/webhooks", {
           method: "POST",
-          headers: githubWebhookHeaders("{}", "test-webhook-secret", "issue_comment"),
+          headers: githubWebhookHeaders("{}", githubWebhookTestSecret, "issue_comment"),
           body: new ReadableStream<Uint8Array>({
             start(controller) {
               controller.error(new Error("private transport details"));
@@ -518,50 +470,49 @@ describe("webhook delivery acceptance", () => {
     }
   });
 
-  it("rejects oversized streamed bodies without relying on content-length", async () => {
+  it.each([
+    [256 * 1024, 202],
+    [256 * 1024 + 1, 413],
+  ])("enforces the streamed delivery limit at %i bytes", async (size, status) => {
     const send = vi.fn();
-    const body = JSON.stringify({
-      payload: "x".repeat(256 * 1024),
-    });
+    const body = statusCommentBody.padEnd(size, " ");
     const request = new Request("https://example.test/github/webhooks", {
       body: new Blob([body]).stream(),
-      headers: githubWebhookHeaders(body, "test-webhook-secret", "issues"),
+      headers: githubWebhookHeaders(body, githubWebhookTestSecret, "issue_comment"),
       method: "POST",
     });
-
     expect(request.headers.get("content-length")).toBeNull();
 
+    const response = await fetchGitHubWebhookReceiver(request, {
+      ...testWebhookConfig,
+      GITHUB_WEBHOOK_JOBS: { send },
+    });
+    expect(response.status).toBe(status);
+    if (status === 202) {
+      expect(send).toHaveBeenCalledExactlyOnceWith(statusReactionJob, { contentType: "json" });
+    } else {
+      expect(send).not.toHaveBeenCalled();
+    }
+    await response.body?.cancel();
+  });
+
+  const digest = githubWebhookHeaders(statusCommentBody, githubWebhookTestSecret)[
+    "x-hub-signature-256"
+  ]!.slice("sha256=".length);
+  it.each([
+    ["missing prefix", digest],
+    ["short digest", `sha256=${digest.slice(0, -1)}`],
+    ["long digest", `sha256=${digest}0`],
+    ["uppercase digest", `sha256=${digest.toUpperCase()}`],
+    ["non-hex digest", `sha256=g${digest.slice(1)}`],
+  ])("rejects malformed signatures: %s", async (_name, signatureHeader) => {
+    const send = vi.fn();
+    const request = statusRequest();
+    request.headers.set("x-hub-signature-256", signatureHeader);
     const result = await fetchGitHubWebhookReceiver(request, {
       ...testWebhookConfig,
       GITHUB_WEBHOOK_JOBS: { send },
     });
-
-    expect(result.status).toBe(413);
-    await result.body?.cancel();
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["missing prefix", "a".repeat(64)],
-    ["short digest", `sha256=${"a".repeat(63)}`],
-    ["uppercase digest", `sha256=${"A".repeat(64)}`],
-    ["non-hex digest", `sha256=${"g".repeat(64)}`],
-  ])("rejects malformed signatures: %s", async (_name, signatureHeader) => {
-    const send = vi.fn();
-    const body = statusCommentBody;
-    const headers = {
-      ...githubWebhookHeaders(body, "test-webhook-secret", "issue_comment"),
-      "x-hub-signature-256": signatureHeader,
-    };
-
-    const result = await fetchGitHubWebhookReceiver(
-      new Request("https://example.test/github/webhooks", {
-        body,
-        headers,
-        method: "POST",
-      }),
-      { ...testWebhookConfig, GITHUB_WEBHOOK_JOBS: { send } },
-    );
 
     expect(result.status).toBe(401);
     await result.body?.cancel();
