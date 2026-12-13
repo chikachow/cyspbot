@@ -54,6 +54,8 @@ The receiver sends only a derived job to the queue, using the same job parser as
 
 The module follows redirects manually to preserve the reaction POST: [automatic Fetch redirects](https://fetch.spec.whatwg.org/#http-redirect-fetch) can turn a `301` or `302` POST into a GET. Intermediate response bodies are cancelled without awaiting cleanup. The [service contract](service-contract.md#webhook-responses) defines redirect limits, acknowledgement, retries, and diagnostic handling.
 
+After reading error diagnostics, `GitHubReactionError` captures retry hints from the original response headers. The queue handler supplies the attempt count to its `retryDelaySeconds` method, which selects the longer hint or falls back to exponential backoff and applies the queue limits.
+
 ## Runtime bindings
 
 - The cyspbot Worker's `TOKEN_PROXY_ENDPOINT`: non-secret Worker variable containing the canonical HTTPS broker App endpoint URL.
