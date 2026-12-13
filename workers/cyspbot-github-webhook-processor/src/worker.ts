@@ -42,11 +42,7 @@ export function createGitHubWebhookProcessorWorker(
           };
           console.warn("github_webhook_job_retrying", fields);
           if (error instanceof GitHubReactionError) {
-            message.retry({
-              delaySeconds:
-                error.retryDelaySeconds ??
-                Math.min(86_400, 60 * 2 ** Math.max(0, message.attempts - 1)),
-            });
+            message.retry({ delaySeconds: error.retryDelaySeconds(message.attempts) });
           } else {
             message.retry();
           }

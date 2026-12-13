@@ -34,19 +34,31 @@ export interface GitHubReactionDependencies {
 
 export class GitHubReactionError extends Error {
   readonly diagnostics: GitHubReactionErrorDiagnostics;
-  readonly retryDelaySeconds: number | undefined;
   readonly status: number;
+  readonly #retryAfterSeconds: number | undefined;
+  readonly #resetDelaySeconds: number | undefined;
 
-  constructor(
-    status: number,
-    diagnostics: GitHubReactionErrorDiagnostics = {},
-    retryDelaySeconds?: number,
-  ) {
-    super(`GitHub reaction request returned ${status}.`);
+  constructor(response: Response, diagnostics: GitHubReactionErrorDiagnostics) {
+    super(`GitHub reaction request returned ${response.status}.`);
     this.name = "GitHubReactionError";
     this.diagnostics = diagnostics;
-    this.retryDelaySeconds = retryDelaySeconds;
-    this.status = status;
+    this.status = response.status;
+
+    const { headers } = response;
+    this.#retryAfterSeconds = nonNegativeInteger(headers.get("retry-after"));
+    if (headers.get("x-ratelimit-remaining") === "0") {
+      const reset = nonNegativeInteger(headers.get("x-ratelimit-reset"));
+      if (reset !== undefined) this.#resetDelaySeconds = Math.ceil(reset - Date.now() / 1000);
+    }
+  }
+
+  retryDelaySeconds(attempts: number): number {
+    const minimum = 60;
+    const delay =
+      this.#retryAfterSeconds === undefined && this.#resetDelaySeconds === undefined
+        ? minimum * 2 ** (attempts - 1)
+        : Math.max(this.#retryAfterSeconds ?? 0, this.#resetDelaySeconds ?? 0);
+    return Math.min(86_400, Math.max(minimum, delay));
   }
 }
 
@@ -95,11 +107,7 @@ export async function addStatusReaction(
         ? {}
         : { redirectFailure: redirect.kind === "follow" ? "too_many_redirects" : redirect.kind }),
     };
-    throw new GitHubReactionError(
-      response.status,
-      diagnostics,
-      retryDelayFromHeaders(response.headers),
-    );
+    throw new GitHubReactionError(response, diagnostics);
   }
 }
 
@@ -191,18 +199,6 @@ function boundedString(value: unknown): string | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function retryDelayFromHeaders(headers: Headers): number | undefined {
-  const retryAfter = nonNegativeInteger(headers.get("retry-after"));
-  const reset =
-    headers.get("x-ratelimit-remaining") === "0"
-      ? nonNegativeInteger(headers.get("x-ratelimit-reset"))
-      : undefined;
-  const resetDelay =
-    reset === undefined ? undefined : Math.max(0, Math.ceil(reset - Date.now() / 1000));
-  if (retryAfter === undefined && resetDelay === undefined) return undefined;
-  return Math.min(24 * 60 * 60, Math.max(60, retryAfter ?? 0, resetDelay ?? 0));
 }
 
 function nonNegativeInteger(value: string | null): number | undefined {
