@@ -48,7 +48,7 @@ describe("cyspbot-github-webhook-processor", () => {
 
   it("preserves the validated repository and comment while Workload Identity Token issuance is pending", async () => {
     const issuing = Promise.withResolvers<void>();
-    const issued = Promise.withResolvers<{ token: string }>();
+    const issued = Promise.withResolvers<string>();
     const incoming = { ...job, repository: { ...job.repository } };
     const message = createMessage(incoming);
     const brokerRequest = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => void>();
@@ -60,7 +60,7 @@ describe("cyspbot-github-webhook-processor", () => {
       [message],
       createTokenExchangeEnvironment({
         issuer: {
-          issueToken: () => {
+          getToken: () => {
             issuing.resolve();
             return issued.promise;
           },
@@ -75,7 +75,7 @@ describe("cyspbot-github-webhook-processor", () => {
     expect(message.ack).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
     expect(brokerRequest).not.toHaveBeenCalled();
-    issued.resolve({ token: "eyJ.test.workload.identity" });
+    issued.resolve("eyJ.test.workload.identity");
     await processing;
     const requestBody = brokerRequest.mock.calls[0]?.[1]?.body;
     if (!(requestBody instanceof URLSearchParams))
@@ -381,7 +381,7 @@ describe("cyspbot-github-webhook-processor", () => {
         throw failure;
       };
       const env = { ...createTokenExchangeEnvironment() };
-      if (source === "issuer") env.WORKLOAD_IDENTITY_ISSUER = { issueToken: fail };
+      if (source === "issuer") env.WORKLOAD_IDENTITY_TOKEN = { getToken: fail };
       if (source === "broker") env.GITHUB_APP_TOKEN_BROKER.fetch = fail;
       const fetch = vi.fn(
         source === "github" ? fail : async () => new Response(null, { status: 201 }),
@@ -696,10 +696,10 @@ describe("cyspbot-github-webhook-processor", () => {
 
   it("requests fresh credentials when a failed job succeeds on its next delivery", async () => {
     const issuer = {
-      issueToken: vi
+      getToken: vi
         .fn()
-        .mockResolvedValueOnce({ token: "eyJ.first.identity" })
-        .mockResolvedValueOnce({ token: "eyJ.second.identity" }),
+        .mockResolvedValueOnce("eyJ.first.identity")
+        .mockResolvedValueOnce("eyJ.second.identity"),
     };
     const env = createTokenExchangeEnvironment({ issuer });
     let exchanges = 0;
@@ -727,7 +727,7 @@ describe("cyspbot-github-webhook-processor", () => {
     expect(failed.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
     expect(recovered.ack).toHaveBeenCalledOnce();
     expect(recovered.retry).not.toHaveBeenCalled();
-    expect(issuer.issueToken).toHaveBeenCalledTimes(2);
+    expect(issuer.getToken).toHaveBeenCalledTimes(2);
     expect(broker).toHaveBeenCalledTimes(2);
     expect(
       broker.mock.calls.map(([, init]) =>
@@ -748,7 +748,7 @@ describe("cyspbot-github-webhook-processor", () => {
       },
     });
     const message = createMessage({ ...job, unexpected: true });
-    const issuer = { issueToken: vi.fn() };
+    const issuer = { getToken: vi.fn() };
     const brokerRequest = vi.fn();
 
     const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -765,7 +765,7 @@ describe("cyspbot-github-webhook-processor", () => {
     expect(message.ack).toHaveBeenCalledOnce();
     expect(message.retry).not.toHaveBeenCalled();
     expect(githubCalls).toBe(0);
-    expect(issuer.issueToken).not.toHaveBeenCalled();
+    expect(issuer.getToken).not.toHaveBeenCalled();
     expect(brokerRequest).not.toHaveBeenCalled();
   });
 });
@@ -812,7 +812,7 @@ function createTokenExchangeEnvironment(
     brokerStatus?: number;
     brokerError?: string;
     brokerBody?: string;
-    issuer?: { issueToken(audience: string): Promise<unknown> };
+    issuer?: OidcTokenBinding;
     onBrokerRequest?: (input: RequestInfo | URL, init: RequestInit | undefined) => void;
   } = {},
 ): TokenExchangeEnvironment {
@@ -846,9 +846,8 @@ function createTokenExchangeEnvironment(
       },
     },
     GITHUB_APP_TOKEN_BROKER_TOKEN_ENDPOINT: "https://broker.example/token",
-    WORKLOAD_IDENTITY_ISSUER: options.issuer ?? {
-      issueToken: async () => ({ token: "eyJ.test.workload.identity" }),
+    WORKLOAD_IDENTITY_TOKEN: options.issuer ?? {
+      getToken: async () => "eyJ.test.workload.identity",
     },
-    WORKLOAD_IDENTITY_TOKEN_AUDIENCE: "https://cyspbot.example",
   };
 }

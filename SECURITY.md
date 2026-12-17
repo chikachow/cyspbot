@@ -19,6 +19,8 @@ cyspbot accepts GitHub App webhook deliveries. The important security properties
 - the processor requests `issues:write pull_requests:write` for one repository and uses the issued token to add an `eyes` reaction; and
 - the external broker owns workload identity verification and token issuance policy. Queue access and broker policy are deployment-owned trust controls.
 
+Only the processor has an OIDC token binding. The broker must verify the account issuer, configured audience and exact deployed Worker identity before authorizing a repository. Preview identities must be rejected.
+
 The receiver does not filter repositories or comment authors. The broker must authorize the processor's workload identity and requested repository/permissions. Webhook target headers are routing metadata; authenticity depends on the body signature and a secret dedicated to the configured GitHub App. Repeated deliveries are allowed, and successful reaction creation or an existing reaction completes the job.
 
 ## Deployment secrets
@@ -38,7 +40,7 @@ App URL through the required `GITHUB_APP_TOKEN_BROKER` HTTP Service Binding,
 without caching, retries, public-fetch fallback, or token logging. The binding
 selects the broker Worker; the configured URL selects its App path. Both are
 trusted deployment configuration. This binding targets the default HTTP handler,
-not the GitHub App Information RPC or Workload Identity issuer. It does not grant
+not the GitHub App Information RPC. It does not grant
 access to signing keys, the ability to mint workload assertions, or token issuance
 authority. The broker authenticates the supplied subject token and applies its
 App-specific Token Issuance Policy independently of transport.

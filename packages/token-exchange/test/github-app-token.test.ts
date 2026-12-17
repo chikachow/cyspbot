@@ -5,7 +5,6 @@ import {
 } from "@cyspbot/token-exchange";
 import { describe, expect, it, vi } from "vitest";
 
-const workloadIdentityAudience = "https://cyspbot.local";
 const brokerTokenEndpoint = "https://github-app-token-broker-local/token";
 const resource = "https://api.github.com/repos/chikachow/cyspbot";
 const scope = "contents:read";
@@ -37,19 +36,8 @@ describe("cyspbot OAuth Token Exchange Client", () => {
     }
   });
 
-  it("rejects a generated service binding without the RPC method", async () => {
-    const { env, fetch } = createEnv({
-      issuer: createGeneratedServiceBinding(),
-    });
-
-    await expect(requestGitHubAppInstallationToken(env, { resource, scope })).rejects.toThrow(
-      "WORKLOAD_IDENTITY_ISSUER must expose issueToken()",
-    );
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
   it("returns a typed installation access token after the OAuth exchange", async () => {
-    const { env, issueToken, fetch } = createEnv();
+    const { env, getToken, fetch } = createEnv();
 
     await expect(requestGitHubAppInstallationToken(env, { resource, scope })).resolves.toEqual({
       accessToken: "ghs_test_token",
@@ -57,8 +45,8 @@ describe("cyspbot OAuth Token Exchange Client", () => {
       scope,
     });
 
-    expect(issueToken).toHaveBeenCalledExactlyOnceWith(workloadIdentityAudience);
-    expect(issueToken).toHaveBeenCalledBefore(fetch);
+    expect(getToken).toHaveBeenCalledExactlyOnceWith();
+    expect(getToken).toHaveBeenCalledBefore(fetch);
     expect(fetch).toHaveBeenCalledOnce();
     const [input, init] = fetch.mock.calls[0]!;
     const request = new Request(input, init);
@@ -98,9 +86,8 @@ describe("cyspbot OAuth Token Exchange Client", () => {
     },
   );
 
-  it("ignores unconsumed issuer and broker extension fields", async () => {
+  it("ignores unconsumed broker extension fields", async () => {
     const { env } = createEnv({
-      issuerToken: { token: workloadIdentityToken, extension: { version: 2 } },
       response: createBrokerSuccessResponse({ extension: { version: 2 } }),
     });
     await expect(requestGitHubAppInstallationToken(env, { resource, scope })).resolves.toEqual({
@@ -145,30 +132,30 @@ describe("cyspbot OAuth Token Exchange Client", () => {
     ["resource", { resource: "", scope }],
     ["scope", { resource, scope: " " }],
   ] as const)("rejects empty %s before contacting either binding", async (field, request) => {
-    const { env, issueToken, fetch } = createEnv();
+    const { env, getToken, fetch } = createEnv();
     await expect(requestGitHubAppInstallationToken(env, request)).rejects.toThrow(
       `${field} must be a non-empty string`,
     );
-    expect(issueToken).not.toHaveBeenCalled();
+    expect(getToken).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [null, "invalid IssuedToken"],
-    ["invalid", "invalid IssuedToken"],
-    [{}, "IssuedToken.token must be a non-empty string"],
-    [{ token: "" }, "IssuedToken.token must be a non-empty string"],
-    [{ token: 42 }, "IssuedToken.token must be a non-empty string"],
-  ] as const)(
-    "rejects issuer result %j before contacting the broker",
-    async (issuerToken, message) => {
-      const { env, fetch } = createEnv({ issuerToken });
-      await expect(requestGitHubAppInstallationToken(env, { resource, scope })).rejects.toThrow(
-        message,
-      );
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
+  it.each(["", "  "])("rejects blank OIDC token %j before contacting the broker", async (token) => {
+    const { env, getToken, fetch } = createEnv();
+    getToken.mockResolvedValueOnce(token);
+    await expect(requestGitHubAppInstallationToken(env, { resource, scope })).rejects.toThrow(
+      "Workload Identity Token must be a non-empty string",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not contact the broker if signing fails", async () => {
+    const { env, getToken, fetch } = createEnv();
+    const failure = new Error("signing failed");
+    getToken.mockRejectedValueOnce(failure);
+    await expect(requestGitHubAppInstallationToken(env, { resource, scope })).rejects.toBe(failure);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it.each([200, 400])("propagates a broker %i body read failure", async (status) => {
     const failure = new Error("broker stream failed");
@@ -269,25 +256,20 @@ describe("cyspbot OAuth Token Exchange Client", () => {
 
 function createEnv(
   options: {
-    issuer?: unknown;
-    issuerToken?: unknown;
     response?: Response;
   } = {},
 ) {
-  const issueToken = vi.fn(async (_audience: string) =>
-    "issuerToken" in options ? options.issuerToken : { token: workloadIdentityToken },
-  );
+  const getToken = vi.fn(async () => workloadIdentityToken);
   const fetch = vi.fn<TokenExchangeEnvironment["GITHUB_APP_TOKEN_BROKER"]["fetch"]>(
     async () => options.response ?? createBrokerSuccessResponse(),
   );
   const env = {
     GITHUB_APP_TOKEN_BROKER: { ...createGeneratedServiceBinding(), fetch },
     GITHUB_APP_TOKEN_BROKER_TOKEN_ENDPOINT: brokerTokenEndpoint,
-    WORKLOAD_IDENTITY_ISSUER: options.issuer ?? { ...createGeneratedServiceBinding(), issueToken },
-    WORKLOAD_IDENTITY_TOKEN_AUDIENCE: workloadIdentityAudience,
+    WORKLOAD_IDENTITY_TOKEN: { getToken },
   } satisfies TokenExchangeEnvironment;
 
-  return { env, issueToken, fetch };
+  return { env, getToken, fetch };
 }
 
 function createBrokerSuccessResponse(overrides: Record<string, unknown> = {}) {
