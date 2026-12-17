@@ -10,7 +10,7 @@ This repository contains the public source, tests, and public-safe Wrangler temp
 
 `@cyspbot/github-webhook-processor` deploys Worker `cyspbot-github-webhook-processor` as the consumer for the status-reaction job queue.
 
-The source-owned Worker configurations define their entrypoints, compatibility dates and flags, required binding names, safe local/dry-run service targets, and safe local values for the root proxy and processor's token-client variables. Production deployment configuration replaces those targets and supplies the deployment-owned endpoint values, audience, and issuer properties.
+The source-owned Worker configurations define their entrypoints, compatibility dates and flags, required binding names, safe local/dry-run service targets, and safe local values for the root proxy and processor's token-client variables. Production deployment configuration replaces those targets and supplies the deployment-owned endpoint values and OIDC audience.
 
 ## Separate deployment pipeline
 
@@ -20,15 +20,13 @@ The source workflow `.github/workflows/run-cyspbot-deploy-update.yml` dispatches
 
 The production deployment configuration retains the root Worker's broker HTTP
 Service Binding, the receiver's queue producer binding, and the processor's
-WorkloadIdentityIssuer RPC and broker Service Bindings. Terraform owns the processor's queue consumer attachment and its
+OIDC token binding and broker HTTP Service Binding. Terraform owns the processor's queue consumer attachment and its
 retry and dead-letter settings. The source Wrangler consumer declaration is
 for local tests and dry runs; production overlays omit consumers and routes.
-The deployment configuration supplies the logical Workload Identity Token
-audience and broker Token Endpoint URL as
-separate variables. The issuer binding supplies the `WorkloadIdentityIssuer`
-RPC together with its `subject` and `allowedAudiences` properties, while the
-broker binding supplies the broker transport. The broker verifies the workload
-identity assertion and performs authorization at its Token Endpoint.
+Configure the audience on the processor's OIDC binding and the broker Token
+Endpoint URL in its own variable. Before promotion, verify that the broker
+trusts the exact deployed processor identity and audience. Promote the source
+pin and corresponding bindings together, including on rollback.
 
 ## Delivery recovery
 
@@ -91,7 +89,7 @@ default handler. The binding selects the Worker; the URL selects its App path.
 Deploy source and binding configuration together. An arbitrary public HTTPS
 broker target is not supported by this proxy transport, and there is no public
 fetch fallback. The broker's public canonical endpoint remains available to
-its direct clients. Do not add an issuer binding or a named RPC entrypoint to
+its direct clients. Do not add an OIDC token binding or a named RPC entrypoint to
 the root Worker for forwarding.
 
 Verify the complete public ingress path preserves the original client's

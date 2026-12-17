@@ -40,7 +40,14 @@ describe("GitHub webhook processor Worker entrypoint", () => {
       if (worker.queue === undefined) throw new Error("expected a queue handler");
       const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       try {
-        await worker.queue(batch, env, context);
+        await worker.queue(
+          batch,
+          {
+            ...env,
+            WORKLOAD_IDENTITY_TOKEN: { getToken: async () => "eyJ.integration.workload.identity" },
+          },
+          context,
+        );
         const result = await getQueueResult(batch, context);
         const retry = failure !== undefined;
         expect(result.explicitAcks).toEqual(retry ? [] : ["integration-job"]);

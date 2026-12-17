@@ -36,12 +36,7 @@ export interface TokenExchangeEnvironment {
     fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
   };
   readonly GITHUB_APP_TOKEN_BROKER_TOKEN_ENDPOINT: string;
-  readonly WORKLOAD_IDENTITY_ISSUER: unknown;
-  readonly WORKLOAD_IDENTITY_TOKEN_AUDIENCE: string;
-}
-
-interface WorkloadIdentityIssuerBinding {
-  issueToken(audience: string): Promise<unknown>;
+  readonly WORKLOAD_IDENTITY_TOKEN: OidcTokenBinding;
 }
 
 export async function requestGitHubAppInstallationToken(
@@ -50,9 +45,10 @@ export async function requestGitHubAppInstallationToken(
 ): Promise<GitHubAppInstallationAccessToken> {
   const resource = requireNonEmptyString(request.resource, "resource");
   const scope = requireNonEmptyString(request.scope, "scope");
-  const issuer = requireWorkloadIdentityIssuer(env.WORKLOAD_IDENTITY_ISSUER);
-  const issuedToken = await issuer.issueToken(env.WORKLOAD_IDENTITY_TOKEN_AUDIENCE);
-  const subjectToken = requireIssuedToken(issuedToken);
+  const subjectToken = requireNonEmptyString(
+    await env.WORKLOAD_IDENTITY_TOKEN.getToken(),
+    "Workload Identity Token",
+  );
 
   const response = await env.GITHUB_APP_TOKEN_BROKER.fetch(
     env.GITHUB_APP_TOKEN_BROKER_TOKEN_ENDPOINT,
@@ -82,22 +78,6 @@ export async function requestGitHubAppInstallationToken(
   }
 
   return parseInstallationAccessToken(payload, scope);
-}
-
-function requireWorkloadIdentityIssuer(value: unknown): WorkloadIdentityIssuerBinding {
-  if (!isWorkloadIdentityIssuerBinding(value)) {
-    throw new TypeError("WORKLOAD_IDENTITY_ISSUER must expose issueToken().");
-  }
-
-  return value;
-}
-
-function requireIssuedToken(value: unknown): string {
-  if (!isRecord(value)) {
-    throw new TypeError("WORKLOAD_IDENTITY_ISSUER returned an invalid IssuedToken.");
-  }
-
-  return requireNonEmptyString(value["token"], "IssuedToken.token");
 }
 
 function brokerError(status: number, body: unknown): GitHubAppTokenBrokerError {
@@ -146,10 +126,6 @@ function parseInstallationAccessToken(
     scope:
       body["scope"] === undefined ? requestedScope : requireNonEmptyString(body["scope"], "scope"),
   };
-}
-
-function isWorkloadIdentityIssuerBinding(value: unknown): value is WorkloadIdentityIssuerBinding {
-  return isRecord(value) && typeof value["issueToken"] === "function";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

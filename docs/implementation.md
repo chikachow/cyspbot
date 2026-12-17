@@ -65,13 +65,8 @@ After reading error diagnostics, `GitHubReactionError` captures retry hints from
 - `GITHUB_WEBHOOK_SECRET`: required Worker secret or Cloudflare Secrets Store binding.
 - `GITHUB_WEBHOOK_JOBS`: Queue producer binding used by the webhook receiver for derived status-reaction jobs.
 - `cyspbot-github-webhook-processor` consumes `cyspbot-github-webhook-jobs` and sends exhausted jobs to `cyspbot-github-webhook-jobs-dlq`.
-- The processor's `WORKLOAD_IDENTITY_ISSUER`: RPC Service Binding to a separately deployed
-  `WorkloadIdentityIssuer` entrypoint. Its `issueToken(audience)` operation
-  returns an `IssuedToken`; the issuer deployment owns the workload subject
-  and signing details. This RPC is a workload-identity interface, not an OAuth
-  token endpoint.
-- The processor's `WORKLOAD_IDENTITY_TOKEN_AUDIENCE`: non-secret Worker variable containing the
-  logical audience requested from the issuer and accepted by the broker.
+- The processor's `WORKLOAD_IDENTITY_TOKEN` is a native [Workers OIDC token binding](https://developers.cloudflare.com/workers/configuration/federated-credentials/oidc-tokens/).
+  Its `oidc_tokens` configuration fixes the audience and ES256 signing algorithm.
 - The processor's `GITHUB_APP_TOKEN_BROKER`: Service Binding used by the OAuth Client to call
   the broker's existing RFC 8693 Token Endpoint with `fetch`.
 - The processor's `GITHUB_APP_TOKEN_BROKER_TOKEN_ENDPOINT`: non-secret Worker variable
@@ -80,7 +75,7 @@ After reading error diagnostics, `GitHubReactionError` captures retry hints from
 
 ## Token Exchange Client
 
-The internal Token Exchange Client in `packages/token-exchange` first calls the issuer RPC, then posts the
+The internal Token Exchange Client in `packages/token-exchange` calls `getToken()` for each valid job attempt, then posts the
 returned short-lived Workload Identity Token as a workload identity assertion
 to the configured broker endpoint as the RFC 8693 `subject_token` under the
 broker's OIDC ID Token subject-token profile. It requests a GitHub App
@@ -108,7 +103,7 @@ description. Credential logging restrictions are defined in the
 
 The client is an internal library operation and is not exposed as an HTTP
 route. Production service names, binding resource identifiers, secret-store
-references, and Cloudflare Workload Identity properties belong to the separate
+references, and the production OIDC audience belong to the separate
 deployment repository. Terraform manages production queues, their consumer,
 domains, and routes; see [deployment ownership](deployment.md#separate-deployment-pipeline).
 The public Worker Wrangler files contain only local-development and dry-run
@@ -143,11 +138,10 @@ uncovered locations as well as totals.
 The unit project exercises the root response, bounded body reading, request-body size and status handling, signature/target validation through HTTP responses, queue-job classification and processing, token-exchange response mapping, and all Worker factories. Separate Workerd integration projects load each Worker's real Wrangler configuration and entrypoint.
 
 The processor integration project loads the processor Wrangler configuration,
-runs a local `WorkloadIdentityIssuer` named-entrypoint fixture through a
-Workerd Service Binding, and exercises the queue entrypoint's token exchange.
-The test checks the broker request, exact GitHub token use, and queue acknowledgement or retry through Cloudflare message-batch helpers. This validates the local RPC serialization and method contract; it does not test
-the separately deployed issuer implementation. The unit project uses
-structural fixtures for validation failures.
+injects a fake `getToken()` into the queue handler's environment, and checks the
+broker request, GitHub token use, and queue acknowledgement or retry through
+Cloudflare message-batch helpers. Local tests cannot verify Cloudflare signing
+or the deployed broker's trust policy.
 
 The `built-workers-integration` project runs in Node and uses Wrangler's
 `createTestHarness()` to build and run all three Workers with their production
@@ -156,7 +150,8 @@ HEAD, unsupported methods and unknown paths, and rejection of matching webhooks
 with an invalid signature or installation target. It sends signed Webhook
 Deliveries through the receiver's configured queue to the processor and exercises
 GitHub's success responses for both new and existing reactions.
-Local issuer and broker fixtures validate the token exchange; a Node `fetch`
+A test-only Service Binding overrides the OIDC binding with a local `getToken()` fixture.
+The broker fixture validates the token exchange and a Node `fetch`
 mock validates the GitHub reaction request and blocks other outbound requests.
 The queue connection uses the source Wrangler configurations for local testing. This suite
 complements the individual processor tests that assert acknowledgement and retry

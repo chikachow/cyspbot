@@ -95,23 +95,8 @@ export default defineConfig({
         plugins: [
           cloudflareTest({
             miniflare: {
-              workers: [
-                {
-                  modules: [
-                    {
-                      path: "./workers/cyspbot-github-webhook-processor/test/integration/workload-identity-issuer.mjs",
-                      type: "ESModule",
-                    },
-                  ],
-                  name: "workload-identity-issuer-local",
-                },
-              ],
               serviceBindings: {
                 GITHUB_APP_TOKEN_BROKER: githubWebhookProcessorBrokerService,
-                WORKLOAD_IDENTITY_ISSUER: {
-                  entrypoint: "WorkloadIdentityIssuer",
-                  name: "workload-identity-issuer-local",
-                },
               },
               outboundService: githubWebhookProcessorOutboundService,
             },

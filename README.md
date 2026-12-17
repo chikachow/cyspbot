@@ -45,7 +45,7 @@ cp .dev.vars.example .dev.vars
 fnm exec --using=24 pnpm run dev
 ```
 
-Fill in the GitHub App ID and webhook secret in `.dev.vars`. Do not commit that file. This command starts the root and receiver only. Token forwarding, processor, issuer, and broker interactions are exercised with local fixtures by the integration tests.
+Fill in the GitHub App ID and webhook secret in `.dev.vars`. Do not commit that file. This command starts the root and receiver only. Token forwarding, processor, OIDC binding, and broker interactions are exercised with local fixtures by the integration tests.
 
 Run the complete validation suite with:
 

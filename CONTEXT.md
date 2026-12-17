@@ -34,7 +34,7 @@ A delivery that fails one of the receiver's validation requirements. Logs may re
 
 **Workload Identity Token**:
 
-A short-lived credential returned by the Cloudflare Workload Identity issuer's RPC `issueToken(audience)` operation. It is a workload identity assertion when presented to a security token service, and it is not an OAuth access token. In the broker integration it is sent as the RFC 8693 `subject_token` with `subject_token_type=urn:ietf:params:oauth:token-type:id_token`, selecting the broker's OIDC ID Token subject-token profile.
+A short-lived credential returned by the processor's native Workers OIDC binding through `getToken()`. It is a workload identity assertion when presented to a security token service, and it is not an OAuth access token. In the broker integration it is sent as the RFC 8693 `subject_token` with `subject_token_type=urn:ietf:params:oauth:token-type:id_token`, selecting the broker's OIDC ID Token subject-token profile.
 
 **Token Exchange Client**:
 
@@ -42,7 +42,7 @@ The internal cyspbot client that obtains a Workload Identity Token and sends it 
 
 **Subject-Token Audience**:
 
-The exact audience requested from the Workload Identity issuer and accepted by the broker's OIDC ID Token subject-token profile. The value is deployment-owned and is not the broker Token Endpoint URL.
+The exact audience configured on the processor’s OIDC binding and accepted by the broker's OIDC ID Token subject-token profile. The value is deployment-owned and is not the broker Token Endpoint URL.
 
 **GitHub App Installation Access Token**:
 

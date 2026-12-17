@@ -199,5 +199,5 @@ encoded as valid UTF-8 JSON. It rejects malformed encoding in both success and
 error responses. A malformed success response fails token acquisition; a
 malformed error response retains the HTTP status and uses `invalid_response` as
 the OAuth error code. These failures cause the Webhook Processor to retry the job.
-Only consumed fields from Workload Identity issuer results and broker responses
-are validated; unconsumed extension fields are ignored.
+The client requires a non-blank Workload Identity Token before contacting the broker.
+It validates consumed broker response fields and ignores unconsumed extensions.

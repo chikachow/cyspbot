@@ -15,7 +15,10 @@ describe("built Workers", () => {
         configPath: "workers/cyspbot-github-webhook-receiver/wrangler.jsonc",
         secrets: { GITHUB_WEBHOOK_SECRET: githubWebhookTestSecret },
       },
-      { configPath: "workers/cyspbot-github-webhook-processor/wrangler.jsonc" },
+      {
+        configPath: "workers/cyspbot-github-webhook-processor/wrangler.jsonc",
+        bindingOverrides: { WORKLOAD_IDENTITY_TOKEN: "oidc-token-local" },
+      },
       {
         config: {
           name: "github-app-token-broker-local",
@@ -26,8 +29,8 @@ describe("built Workers", () => {
       },
       {
         config: {
-          name: "workload-identity-issuer-local",
-          main: "workers/cyspbot-github-webhook-processor/test/integration/workload-identity-issuer.mjs",
+          name: "oidc-token-local",
+          main: "workers/cyspbot-github-webhook-processor/test/integration/oidc-token.mjs",
           compatibility_date: "2026-12-01",
           compatibility_flags: ["no_nodejs_compat", "no_nodejs_compat_v2"],
         },
