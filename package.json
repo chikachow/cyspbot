@@ -27,8 +27,8 @@
     "wrangler:whoami": "WRANGLER_LOG=none WRANGLER_LOG_PATH=.wrangler/logs WRANGLER_REGISTRY_PATH=.wrangler/registry wrangler whoami"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.11.3",
-    "@cloudflare/workers-types": "5.20261209.1",
+    "@cloudflare/vitest-plugin": "1.13.0",
+    "@cloudflare/workers-types": "5.20261216.1",
     "@cyspbot/http": "workspace:*",
     "@tsconfig/strictest": "2.0.9",
     "@types/node": "24.19.5",
@@ -40,7 +40,7 @@
     "typescript": "7.0.2",
     "vite": "8.4.2",
     "vitest": "5.1.2",
-    "wrangler": "4.173.1"
+    "wrangler": "4.176.0"
   },
   "engines": {
     "node": "24"
